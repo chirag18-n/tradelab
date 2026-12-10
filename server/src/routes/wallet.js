@@ -1,20 +1,22 @@
 import { Router } from "express";
 import { z } from "zod";
 import { authRequired } from "../middleware/auth.js";
-import { validate } from "../middleware/validate.js";
+import { validate, requireIdempotencyKey } from "../middleware/validate.js";
 import { tradeLimiter } from "../middleware/ratelimit.js";
 import { deposit } from "../services/walletService.js";
 import { parseUsd } from "../lib/money.js";
 import { Errors } from "../lib/errors.js";
 import { LedgerEntry } from "../models/LedgerEntry.js";
 import { Wallet } from "../models/Wallet.js";
+
 const router = Router();
-router.use(authRequired); // is file ke har route ke liye login zaroori
-// Amount ek STRING hai ("250.00"), taaki float kabhi andar na aaye.
+router.use(authRequired);
+// Amount is a STRING like "250.00" so floats never enter the system.
 const depositSchema = z.object({ amountUsd: z.string() });
 router.post(
   "/deposit",
   tradeLimiter,
+  requireIdempotencyKey,
   validate(depositSchema),
   async (req, res) => {
     let cents;
@@ -22,11 +24,15 @@ router.post(
       cents = parseUsd(req.valid.body.amountUsd);
     } catch {
       throw Errors.badRequest(
-        'amountUsd aisa hona chahiye: "250.00" (max 2 decimal)',
+        'amountUsd must look like "250.00" (max 2 decimals)',
       );
     }
-    const { wallet } = await deposit({ userId: req.userId, cents });
-    res.status(201).json({ wallet });
+    const { wallet, replayed } = await deposit({
+      userId: req.userId,
+      cents,
+      idempotencyKey: req.idempotencyKey,
+    });
+    res.status(replayed ? 200 : 201).json({ wallet, replayed });
   },
 );
 
